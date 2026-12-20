@@ -57,5 +57,24 @@ const Geo = (() => {
   }
   const round6 = p => [+p[0].toFixed(6), +p[1].toFixed(6)];
 
-  return { meters, yds, azimuth, enu, fromEnu, inRing, lineLen, centroid, mid, offsets, alongLine, round6 };
+  // Distances (yards) from o, along the direction o -> t, where that line crosses the ring's edges.
+  // Used for front and back of the green on the line to the pin.
+  function rayHits(o, t, ring) {
+    const d = enu(o, t), L = Math.hypot(d[0], d[1]) || 1, u = [d[0] / L, d[1] / L], hits = [];
+    for (let i = 0; i < ring.length - 1; i++) {
+      const a = enu(o, ring[i]), b = enu(o, ring[i + 1]), e = [b[0] - a[0], b[1] - a[1]];
+      const den = u[0] * e[1] - u[1] * e[0];
+      if (Math.abs(den) < 1e-9) continue;
+      const tt = (a[0] * e[1] - a[1] * e[0]) / den, s = (a[0] * u[1] - a[1] * u[0]) / den;
+      if (tt >= 0 && s >= 0 && s <= 1) hits.push(tt);
+    }
+    return hits.sort((x, y) => x - y);
+  }
+  // Point at a distance (yards) from o toward t, turned by deg degrees (clockwise positive).
+  function toward(o, t, yd, deg = 0) {
+    const d = enu(o, t), a = Math.atan2(d[0], d[1]) + deg * Math.PI / 180;
+    return fromEnu(o, [Math.sin(a) * yd, Math.cos(a) * yd]);
+  }
+
+  return { meters, yds, azimuth, enu, fromEnu, inRing, lineLen, centroid, mid, offsets, alongLine, round6, rayHits, toward };
 })();

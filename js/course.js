@@ -6,16 +6,32 @@ const Course = (() => {
     'https://maps.mail.ru/osm/tools/overpass/api/interpreter'
   ];
 
-  async function overpass(q) {
-    let err;
-    for (const u of OVERPASS) {
-      try {
-        const r = await fetch(u, { method: 'POST', body: 'data=' + encodeURIComponent(q), headers: { 'Content-Type': 'application/x-www-form-urlencoded' } });
-        if (r.ok) return await r.json();
-        err = new Error('Course server answered ' + r.status);
-      } catch (e) { err = e; }
-    }
-    throw err || new Error('Course server unreachable');
+  // Ask the main server first; if it is slow or fails, also ask the next mirror. First good answer wins.
+  function overpass(q, hedgeMs = 3000) {
+    return new Promise((resolve, reject) => {
+      let done = false, next = 0, running = 0, lastErr = null;
+      const ctrls = [], timers = [];
+      const start = () => {
+        if (done || next >= OVERPASS.length) return;
+        const u = OVERPASS[next++], ac = new AbortController();
+        ctrls.push(ac); running++;
+        timers.push(setTimeout(start, hedgeMs));
+        fetch(u, { method: 'POST', body: 'data=' + encodeURIComponent(q), headers: { 'Content-Type': 'application/x-www-form-urlencoded' }, signal: ac.signal })
+          .then(r => { if (!r.ok) throw new Error('Course server answered ' + r.status); return r.json(); })
+          .then(j => {
+            if (done) return;
+            done = true; timers.forEach(clearTimeout); ctrls.forEach(c => c !== ac && c.abort()); resolve(j);
+          })
+          .catch(e => {
+            running--;
+            if (done) return;
+            if (e.name !== 'AbortError') lastErr = e;
+            if (next < OVERPASS.length) start();
+            else if (running === 0) reject(lastErr || new Error('Course server unreachable'));
+          });
+      };
+      start();
+    });
   }
 
   async function search(q) {
@@ -37,13 +53,36 @@ const Course = (() => {
     }));
   }
 
-  async function nearby(lat, lon, radius = 25000) {
-    const q = `[out:json][timeout:25];(way["leisure"="golf_course"](around:${radius},${lat},${lon});relation["leisure"="golf_course"](around:${radius},${lat},${lon}););out center tags;`;
-    const d = await overpass(q);
-    return d.elements.map(e => {
+  // Courses near a point. Two sources run at once (Nominatim is usually fastest, Overpass is the most complete)
+  // and onUpdate gets the merged list each time one answers. Results are cached for a week per area.
+  async function nearby(lat, lon, onUpdate, radius = 25000) {
+    const key = 'fairwaylab.near.' + lat.toFixed(2) + ',' + lon.toFixed(2);
+    const merged = new Map();
+    const push = items => {
+      items.forEach(x => { const k = x.osmType + x.osmId; if (!merged.has(k)) merged.set(k, x); });
+      const list = [...merged.values()].sort((a, b) => a.dist - b.dist).slice(0, 30);
+      if (list.length) onUpdate(list);
+      return list;
+    };
+    try { const c = JSON.parse(localStorage.getItem(key)); if (c && Date.now() - c.t < 7 * 864e5) push(c.items); } catch (e) { /* no cache */ }
+    const here = [lon, lat], errs = [];
+    const d = 0.3;
+    const nom = fetch(`https://nominatim.openstreetmap.org/search?format=jsonv2&limit=40&bounded=1&q=golf+course&viewbox=${lon - d},${lat + d},${lon + d},${lat - d}`)
+      .then(r => { if (!r.ok) throw new Error('Search answered ' + r.status); return r.json(); })
+      .then(res => push(res.filter(x => x.type === 'golf_course' && (x.osm_type === 'way' || x.osm_type === 'relation')).map(x => ({
+        name: x.name || x.display_name.split(',')[0], sub: x.display_name, lat: +x.lat, lon: +x.lon,
+        osmType: x.osm_type, osmId: x.osm_id, golf: true, dist: Geo.meters(here, [+x.lon, +x.lat])
+      })))).catch(e => errs.push(e));
+    const q = `[out:json][timeout:20];nwr["leisure"="golf_course"](around:${radius},${lat},${lon});out center tags qt;`;
+    const ovp = overpass(q).then(res => push(res.elements.filter(e => e.type !== 'node').map(e => {
       const c = e.center || { lat: e.lat, lon: e.lon };
-      return { name: (e.tags && e.tags.name) || 'Unnamed golf course', lat: c.lat, lon: c.lon, osmType: e.type, osmId: e.id, golf: true, dist: Geo.meters([lon, lat], [c.lon, c.lat]) };
-    }).sort((a, b) => a.dist - b.dist).slice(0, 25);
+      return { name: (e.tags && e.tags.name) || 'Unnamed golf course', lat: c.lat, lon: c.lon, osmType: e.type, osmId: e.id, golf: true, dist: Geo.meters(here, [c.lon, c.lat]) };
+    }))).catch(e => errs.push(e));
+    await Promise.all([nom, ovp]);
+    const list = [...merged.values()].sort((a, b) => a.dist - b.dist).slice(0, 30);
+    if (list.length) { try { localStorage.setItem(key, JSON.stringify({ t: Date.now(), items: list })); } catch (e) { /* storage full */ } }
+    else if (errs.length === 2) throw errs[0];
+    return list;
   }
 
   const P = g => [+g.lon.toFixed(6), +g.lat.toFixed(6)];
@@ -75,7 +114,8 @@ const Course = (() => {
   }
 
   async function load(sel) {
-    const parts = `(way["golf"](area.a);relation["golf"](area.a);way["natural"="water"](area.a);relation["natural"="water"](area.a);way["leisure"="golf_course"](area.a);relation["leisure"="golf_course"](area.a););out geom;`;
+    // Big lake relations can be huge, so only water ways are fetched. "qt" skips server-side sorting (faster).
+    const parts = `(way["golf"](area.a);relation["golf"](area.a);way["natural"="water"](area.a);way["leisure"="golf_course"](area.a);relation["leisure"="golf_course"](area.a););out geom qt;`;
     let data = null;
     if (sel.osmType === 'way' || sel.osmType === 'relation') {
       const areaId = (sel.osmType === 'way' ? 2400000000 : 3600000000) + Number(sel.osmId);
@@ -84,7 +124,7 @@ const Course = (() => {
     }
     if (!data) {
       const a = `(around:1600,${sel.lat},${sel.lon})`;
-      data = await overpass(`[out:json][timeout:40];(way["golf"]${a};relation["golf"]${a};way["natural"="water"]${a};relation["natural"="water"]${a};way["leisure"="golf_course"]${a};relation["leisure"="golf_course"]${a};);out geom;`);
+      data = await overpass(`[out:json][timeout:40];(way["golf"]${a};relation["golf"]${a};way["natural"="water"]${a};way["leisure"="golf_course"]${a};relation["leisure"="golf_course"]${a};);out geom qt;`);
     }
     return parse(data, sel);
   }

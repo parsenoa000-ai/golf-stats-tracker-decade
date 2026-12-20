@@ -40,6 +40,8 @@ function ask(text, ok = 'OK', danger = false) {
 // ---------- navigation ----------
 function show(v) {
   view = v;
+  document.body.classList.toggle('playing', v === 'play');
+  if (v !== 'play') { stopGps(); releaseWake(); }
   $$('.view').forEach(e => e.hidden = e.id !== 'v-' + v);
   $$('#tabs button').forEach(b => b.classList.toggle('on', b.dataset.v === v || (v === 'round' && b.dataset.v === 'home')));
   if (v === 'home') renderHome();
@@ -124,38 +126,63 @@ function importData(file) {
 }
 
 // ---------- course picker ----------
+// Location with a 5-minute cache, so repeat lookups are instant.
+function getPos(high = false) {
+  return new Promise((res, rej) => {
+    if (!navigator.geolocation) return rej(new Error('Location is not available in this browser'));
+    navigator.geolocation.getCurrentPosition(res, rej, { enableHighAccuracy: high, timeout: 12000, maximumAge: high ? 5000 : 300000 });
+  });
+}
+async function geoGranted() {
+  try { return (await navigator.permissions.query({ name: 'geolocation' })).state === 'granted'; } catch (e) { return false; }
+}
+
 function coursePicker() {
   const saved = Object.values(S.courses).sort((a, b) => (b.lastPlayed || b.created) - (a.lastPlayed || a.created));
   modal(`<h2>Where are you playing?</h2>
-    <form id="sForm" class="row"><input type="search" id="sQ" class="grow" placeholder="Course name or town" aria-label="Course name or town" autocomplete="off"><button class="btn pri">Search</button></form>
-    <div class="row" style="margin-top:8px"><button class="btn sm" id="sNear">Courses near me</button><button class="btn sm" id="sMap">Find it on the map</button></div>
+    ${saved.length ? `<h3 style="margin-top:0">Your courses</h3><div class="res">${saved.slice(0, 5).map(c => `<button data-saved="${esc(c.id)}">${esc(c.name)}<small>${c.holes.filter(h => h.line).length} of ${c.holes.length} holes mapped · opens instantly</small></button>`).join('')}</div>` : ''}
+    <div class="row" style="margin-top:8px"><button class="btn pri" id="sNear">Courses near me</button><button class="btn" id="sMap">Find it on the map</button></div>
+    <form id="sForm" class="row" style="margin-top:8px"><input type="search" id="sQ" class="grow" placeholder="Or search: course name or town" aria-label="Course name or town" autocomplete="off"><button class="btn">Search</button></form>
     <div class="res" id="sRes"></div>
-    ${saved.length ? `<h3>Saved courses</h3><div class="res">${saved.map(c => `<button data-saved="${esc(c.id)}">${esc(c.name)}<small>${c.holes.filter(h => h.line).length} of ${c.holes.length} holes mapped</small></button>`).join('')}</div>` : ''}
     <p class="note">Course maps come from OpenStreetMap. Holes that aren't mapped yet take two taps each the first time you play them, then they're saved.</p>
     <div class="row" style="justify-content:flex-end"><button class="btn ghost" id="sClose">Close</button></div>`);
   const res = $('#sRes');
-  const list = items => res.innerHTML = items.length ? items.map((x, i) => `<button data-i="${i}">${esc(x.name)}<small>${x.dist != null ? (x.dist / 1609.34).toFixed(1) + ' mi away' : esc(x.sub || '')}</small></button>`).join('') : '<p class="mute">Nothing found. Try the town name, or find it on the map.</p>';
   let items = [];
+  const list = (xs, more) => {
+    items = xs;
+    res.innerHTML = xs.length ? xs.map((x, i) => {
+      const have = S.courses[`osm-${x.osmType}-${x.osmId}`];
+      return `<button data-i="${i}">${esc(x.name)}<small>${x.dist != null ? (x.dist / 1609.34).toFixed(1) + ' mi away' : esc(x.sub || '')}${have ? ' · saved, opens instantly' : ''}</small></button>`;
+    }).join('') + (more ? '<p class="mute small">Still looking for more...</p>' : '') : '<p class="mute">Nothing found. Try the town name, or find it on the map.</p>';
+  };
   $('#sForm').onsubmit = async e => {
     e.preventDefault(); const q = $('#sQ').value.trim(); if (!q) return;
     res.innerHTML = '<p class="mute">Searching...</p>';
-    try { items = await Course.search(q); list(items); } catch (err) { res.innerHTML = `<p class="neg">Search failed (${esc(err.message)}). Check your connection.</p>`; }
+    try { list(await Course.search(q)); } catch (err) { res.innerHTML = `<p class="neg">Search failed (${esc(err.message)}). Check your connection.</p>`; }
   };
-  $('#sNear').onclick = () => {
-    if (!navigator.geolocation) return toast('Location is not available in this browser.');
+  const near = async () => {
     res.innerHTML = '<p class="mute">Finding your location...</p>';
-    navigator.geolocation.getCurrentPosition(async p => {
-      res.innerHTML = '<p class="mute">Looking for courses nearby...</p>';
-      try { items = await Course.nearby(p.coords.latitude, p.coords.longitude); list(items); } catch (err) { res.innerHTML = `<p class="neg">Could not reach the course server (${esc(err.message)}).</p>`; }
-    }, err => { res.innerHTML = `<p class="neg">Location blocked: ${esc(err.message)}. Search by name instead.</p>`; }, { enableHighAccuracy: false, timeout: 15000 });
+    let p;
+    try { p = await getPos(false); } catch (err) { res.innerHTML = `<p class="neg">Location blocked: ${esc(err.message)}. Search by name instead.</p>`; return; }
+    res.innerHTML = '<p class="mute">Looking for courses nearby...</p>';
+    let got = false;
+    try {
+      const final = await Course.nearby(p.coords.latitude, p.coords.longitude, xs => { got = true; list(xs, true); });
+      list(final);
+    } catch (err) { if (!got) res.innerHTML = `<p class="neg">Could not reach the course servers (${esc(err.message)}). Try search instead.</p>`; else list(items); }
   };
+  $('#sNear').onclick = near;
   $('#sMap').onclick = () => { closeModal(); startPick(null); };
   $('#sClose').onclick = closeModal;
   res.onclick = e => { const b = e.target.closest('button[data-i]'); if (b) chooseResult(items[+b.dataset.i]); };
   $$('[data-saved]').forEach(b => b.onclick = () => holesChooser(S.courses[b.dataset.saved]));
+  // If location is already allowed, start the nearby search straight away.
+  geoGranted().then(ok => { if (ok && $('#sRes') === res && !res.innerHTML) near(); });
 }
 
 async function chooseResult(x) {
+  const have = S.courses[`osm-${x.osmType}-${x.osmId}`];
+  if (have && have.mapped) return holesChooser(have);
   modal(`<h2>${esc(x.name)}</h2><p class="mute">Loading the course map from OpenStreetMap...</p>`);
   try {
     const c = await Course.load(x);
@@ -208,14 +235,16 @@ function ensureMap() {
   map.touchZoomRotate.enableRotation();
   map.on('load', () => {
     const add = (id) => map.addSource(id, { type: 'geojson', data: { type: 'FeatureCollection', features: [] } });
-    ['feats', 'hole', 'pattern', 'shots', 'topin', 'measure'].forEach(add);
+    ['feats', 'hole', 'pattern', 'arcs', 'shots', 'topin', 'ghostline', 'measure'].forEach(add);
     map.addLayer({ id: 'feats', type: 'line', source: 'feats', paint: { 'line-color': ['match', ['get', 'k'], 'green', '#9ef01a', 'bunker', '#f4e4b0', 'water', '#5ec8ff', 'fairway', '#c6f5a0', '#ffffff'], 'line-width': 1.3, 'line-opacity': ['match', ['get', 'k'], 'fairway', 0.45, 0.8] } });
     map.addLayer({ id: 'pattern-f', type: 'fill', source: 'pattern', paint: { 'fill-color': '#ffd23f', 'fill-opacity': 0.16 } });
     map.addLayer({ id: 'pattern-l', type: 'line', source: 'pattern', paint: { 'line-color': '#ffd23f', 'line-width': 1.5, 'line-dasharray': [2, 2] } });
+    map.addLayer({ id: 'arcs', type: 'line', source: 'arcs', paint: { 'line-color': '#ffffff', 'line-width': ['case', ['==', ['get', 'major'], 1], 1.6, 1], 'line-opacity': 0.55 } });
     map.addLayer({ id: 'hole', type: 'line', source: 'hole', paint: { 'line-color': '#ffffff', 'line-width': 1.5, 'line-opacity': 0.5, 'line-dasharray': [2, 3] } });
     map.addLayer({ id: 'shots-case', type: 'line', source: 'shots', paint: { 'line-color': '#0a110d', 'line-width': 5, 'line-opacity': 0.6 } });
     map.addLayer({ id: 'shots', type: 'line', source: 'shots', paint: { 'line-color': ['get', 'col'], 'line-width': 3 } });
     map.addLayer({ id: 'topin', type: 'line', source: 'topin', paint: { 'line-color': '#ffd23f', 'line-width': 2, 'line-dasharray': [1.5, 1.5] } });
+    map.addLayer({ id: 'ghostline', type: 'line', source: 'ghostline', paint: { 'line-color': '#ffd23f', 'line-width': 2.5, 'line-dasharray': [2, 1.5] } });
     map.addLayer({ id: 'measure', type: 'line', source: 'measure', paint: { 'line-color': '#7fdcff', 'line-width': 2.5 } });
     mapReady = true; applyOutlines(); drawHole(true);
   });
@@ -229,9 +258,16 @@ function addMarker(p, html, cls, opts = {}) {
   const el = document.createElement('div'); el.className = 'mk ' + cls; el.innerHTML = html;
   if (opts.title) el.title = opts.title;
   const m = new maplibregl.Marker({ element: el, draggable: !!opts.drag, anchor: opts.anchor || 'center' }).setLngLat(p).addTo(map);
-  if (opts.drag) m.on('dragend', () => { const ll = m.getLngLat(); opts.drag(Geo.round6([ll.lng, ll.lat])); });
+  if (opts.drag) m.on('dragend', () => { hideReadout(); const ll = m.getLngLat(); opts.drag(Geo.round6([ll.lng, ll.lat])); });
+  if (opts.live) m.on('drag', () => { const ll = m.getLngLat(); showReadout([ll.lng, ll.lat], opts.live([ll.lng, ll.lat])); });
   markers.push(m); return m;
 }
+let readMk = null;
+function showReadout(p, text) {
+  if (!readMk) { const el = document.createElement('div'); el.className = 'lbl rd'; readMk = new maplibregl.Marker({ element: el, offset: [0, -38] }).setLngLat(p).addTo(map); }
+  readMk.setLngLat(p); readMk.getElement().textContent = text;
+}
+function hideReadout() { if (readMk) { readMk.remove(); readMk = null; } }
 function addLabel(p, text, cls = '') {
   const el = document.createElement('div'); el.className = 'lbl ' + cls; el.textContent = text;
   markers.push(new maplibregl.Marker({ element: el }).setLngLat(p).addTo(map));
@@ -296,6 +332,8 @@ function enterPlay() {
     return;
   }
   if (curHole < r.start || curHole > r.end) curHole = r.lastHole || r.start;
+  syncGpsBtn(); keepAwake();
+  if (S.settings.gps) geoGranted().then(ok => { if (ok) startGps(false); });
   setTimeout(() => { map.resize(); drawHole(true); }, 0);
 }
 
@@ -327,16 +365,31 @@ function drawHole(fit, keepSheet) {
   const cur = h.done ? -1 : (h.green ? -2 : h.shots.length - 1);
   h.shots.forEach((s, i) => addMarker(s.start, i === 0 ? 'T' : String(i + 1), (i === 0 ? 'tee' : '') + (i === cur ? ' cur' : ''), {
     title: i === 0 ? 'Tee (drag to your tee box)' : `Shot ${i + 1} played from here`,
+    live: p => (i > 0 ? Math.round(Geo.yds(h.shots[i - 1].start, p)) + ' y · ' : '') + Math.round(Geo.yds(p, h.pin)) + ' to pin',
     drag: p => { s.start = p; if (i === 0) h.tee = p; if (i > 0 && s.lieAuto !== false) { const l = Course.lieAt(c, p); if (l && l !== 'green' && l !== 'water') s.lie = l; } changed(); }
   }));
-  if (h.green) addMarker(h.green, 'P', 'grn' + (cur === -2 ? ' cur' : ''), { title: 'On the green', drag: p => { h.green = p; if (h.puttAuto) h.putts[0] = Math.max(1, Math.round(Geo.yds(p, h.pin) * 3)); changed(); } });
-  if (h.pin) addMarker(h.pin, FLAG, 'flag', { anchor: 'bottom', title: 'Pin (drag to today\'s hole location)', drag: p => { h.pin = p; if (h.green && h.puttAuto) h.putts[0] = Math.max(1, Math.round(Geo.yds(h.green, p) * 3)); changed(); } });
+  if (h.green) addMarker(h.green, 'P', 'grn' + (cur === -2 ? ' cur' : ''), { title: 'On the green', live: p => Math.round(Geo.yds(p, h.pin) * 3) + ' ft to pin', drag: p => { h.green = p; if (h.puttAuto) h.putts[0] = Math.max(1, Math.round(Geo.yds(p, h.pin) * 3)); changed(); } });
+  if (h.pin) addMarker(h.pin, FLAG, 'flag', { anchor: 'bottom', title: 'Pin (drag to today\'s hole location)', live: p => Math.round(Geo.yds(ballPos(h) || p, p)) + ' y from ball', drag: p => { h.pin = p; if (h.green && h.puttAuto) h.putts[0] = Math.max(1, Math.round(Geo.yds(h.green, p) * 3)); changed(); } });
   // line to the pin from the current ball
   const bp = ballPos(h);
   if (bp && h.pin && !h.done) {
     setData('topin', [F({ type: 'LineString', coordinates: [bp, h.pin] })]);
-    addLabel(Geo.mid(bp, h.pin), h.green ? `${h.putts[h.putts.length - 1] || Math.round(Geo.yds(bp, h.pin) * 3)} ft` : `${Math.round(Geo.yds(bp, h.pin))} y to pin`, 'pin');
+    if (!placing(h)) addLabel(Geo.mid(bp, h.pin), h.green ? `${h.putts[h.putts.length - 1] || Math.round(Geo.yds(bp, h.pin) * 3)} ft` : `${Math.round(Geo.yds(bp, h.pin))} y to pin`, 'pin');
   } else setData('topin', []);
+  ghostMk = null; setData('ghostline', []); setData('arcs', []);
+  if (placing(h)) {
+    const key = `${r.id}:${n}:${h.shots.length}`;
+    if (!ghost || ghost.key !== key) ghost = { key, p: defaultGhost(h), moved: false };
+    drawArcs(h);
+    drawHazards(h, meNear(h) ? me.p : bp);
+    const el = document.createElement('div'); el.className = 'ghost';
+    el.innerHTML = '<div class="gl"><b></b><span></span></div><div class="gb"></div>';
+    ghostMk = new maplibregl.Marker({ element: el, draggable: true }).setLngLat(ghost.p).addTo(map);
+    ghostMk.on('drag', () => { const ll = ghostMk.getLngLat(); updateGhost([ll.lng, ll.lat], false); });
+    ghostMk.on('dragend', () => { ghost.moved = true; buzz(); refreshPrompt(); });
+    markers.push(ghostMk);
+  }
+  renderYard(h);
   // measure
   if (measureOn && measure && bp && h.pin) {
     setData('measure', [F({ type: 'LineString', coordinates: [bp, measure, h.pin] })]);
@@ -349,6 +402,7 @@ function drawHole(fit, keepSheet) {
   if (S.settings.pattern && h.shots.length === 1 && !h.green && !h.done && (h.par || 4) >= 4 && h.aim) drawPattern(h);
   if (setup && setup.tee) addMarker(setup.tee, 'T', 'tee', {});
   renderTop(); if (!keepSheet) renderSheet(a);
+  if (ghostMk) updateGhost(ghost.p, false);
   if (fit) fitHole();
 }
 
@@ -389,6 +443,158 @@ function fitAhead() {
 
 function changed() { save(); drawHole(false); }
 
+// ---------- ball placement, live GPS and yardages ----------
+let lastFeedback = null;
+let ghost = null, ghostMk = null, me = null, meMk = null, gpsWatch = null, wake = null;
+const placing = h => !!(h && h.pin && !h.done && !h.green && !setup && !measureOn && h.shots.length);
+const meNear = h => !!(me && Date.now() - me.t < 60000 && h && h.pin && Geo.yds(me.p, h.pin) < 700);
+const LIE_TXT = { green: 'On the green', sand: 'Bunker', water: 'Water', fairway: 'Fairway', rough: 'Rough' };
+const buzz = () => { try { navigator.vibrate && navigator.vibrate(12); } catch (e) { /* not supported */ } };
+const lieFor = (p, h) => Course.lieAt(C(), p) || (Geo.yds(p, h.pin) <= 12 ? 'green' : 'fairway');
+
+// Where the ball probably is: your GPS spot if you're out on the hole, else your usual drive, else near the green.
+function defaultGhost(h) {
+  const bp = ballPos(h), left = Geo.yds(bp, h.pin);
+  if (meNear(h) && Geo.yds(me.p, bp) > 15) return me.p;
+  if (h.shots.length === 1 && (h.par || 4) >= 4 && h.aim) {
+    const pts = SG.teePattern(SG.collect(S.rounds));
+    const d = pts.length >= 3 ? SG.mean(pts.map(x => x.along)) : 230;
+    return Geo.round6(Geo.toward(bp, h.aim, Math.max(Math.min(d, left - 25), 30)));
+  }
+  if (left <= 250) return Geo.round6(Geo.toward(bp, h.pin, Math.max(left - Math.min(10, left / 4), 1)));
+  return Geo.round6(Geo.toward(bp, h.pin, 220));
+}
+
+function updateGhost(p, moveMarker) {
+  const h = holeState(curHole); if (!ghost || !h.pin) return;
+  ghost.p = Geo.round6(p);
+  const bp = ballPos(h), lie = lieFor(ghost.p, h), d = Math.round(Geo.yds(bp, ghost.p)), toPin = Geo.yds(ghost.p, h.pin);
+  const sub = lie === 'green' ? `${LIE_TXT[lie]} · ${Math.round(toPin * 3)} ft` : `${LIE_TXT[lie]} · ${Math.round(toPin)} to pin`;
+  if (ghostMk) {
+    if (moveMarker) ghostMk.setLngLat(ghost.p);
+    const el = ghostMk.getElement();
+    el.querySelector('b').textContent = d + ' y';
+    el.querySelector('span').textContent = sub;
+    el.classList.toggle('wet', lie === 'water');
+    el.classList.toggle('below', map.project(ghost.p).y < 190);
+  }
+  setData('ghostline', [F({ type: 'LineString', coordinates: [bp, ghost.p] })]);
+  const btn = $('#setBtn'); if (btn) btn.textContent = `Set ball · ${d} y · ${LIE_TXT[lie]}`;
+}
+function placePrompt(h) {
+  const n = h.shots.length;
+  if (meNear(h) && !(ghost && ghost.moved)) return 'Walk to your ball, then tap Set ball (or drag it)';
+  return `Drag the ball to where ${n === 1 ? 'your tee shot' : 'shot ' + n} finished`;
+}
+function refreshPrompt() { const el = $('#sheet .prompt span:last-child'); if (el) el.textContent = placePrompt(holeState(curHole)); }
+
+// Distance rings every 50, 25 or 10 yards from your ball, pointed down the hole.
+function drawArcs(h) {
+  const bp = ballPos(h), tgt = h.shots.length === 1 && (h.par || 4) >= 4 && h.aim ? h.aim : h.pin;
+  const left = Geo.yds(bp, h.pin), step = left > 220 ? 50 : left > 90 ? 25 : 10, feats = [];
+  for (let rr = step; rr <= Math.min(left + step, 400); rr += step) {
+    const line = []; for (let a = -30; a <= 30; a += 3) line.push(Geo.toward(bp, tgt, rr, a));
+    feats.push(F({ type: 'LineString', coordinates: line }, { major: rr % (step * 2) === 0 ? 1 : 0 }));
+    addLabel(Geo.toward(bp, tgt, rr, 34), String(rr), 'arc');
+  }
+  setData('arcs', feats);
+}
+
+// Bunkers and water between you and the pin, labelled "yards to reach - yards to carry".
+function drawHazards(h, from) {
+  const c = C(), L = Geo.yds(from, h.pin), out = [];
+  ['bunker', 'water'].forEach(k => (c.feats[k] || []).forEach(ring => {
+    let ds = Geo.rayHits(from, h.pin, ring).filter(t => t < L + 5);
+    if (!ds.length) ds = ring.map(p => Geo.alongLine(from, p, h.pin)).filter(o => o.along > 0 && o.along < L + 5 && Math.abs(o.lat) < 35).map(o => o.along);
+    if (!ds.length) return;
+    out.push({ k, reach: Math.min(...ds), carry: Math.max(...ds), at: Geo.centroid(ring) });
+  }));
+  out.filter(z => z.carry > 15).sort((a, b) => a.reach - b.reach).slice(0, 5)
+    .forEach(z => addLabel(z.at, `${Math.round(z.reach)}-${Math.round(z.carry)}`, 'hz ' + z.k));
+}
+
+function greenRing(h) {
+  const gs = C().feats.green || [];
+  return gs.find(r => Geo.inRing(h.pin, r)) || gs.filter(r => Geo.yds(Geo.centroid(r), h.pin) < 40).sort((a, b) => Geo.yds(Geo.centroid(a), h.pin) - Geo.yds(Geo.centroid(b), h.pin))[0] || null;
+}
+// Front / pin / back of the green, from you (GPS on and near the hole) or from your ball.
+function renderYard(h) {
+  const el = $('#yard');
+  if (!h || !h.pin || h.done || h.green || setup || !h.shots.length) { el.hidden = true; return; }
+  const useMe = meNear(h), from = useMe ? me.p : ballPos(h), g = greenRing(h);
+  let f = null, b = null;
+  if (g && !Geo.inRing(from, g)) { const hits = Geo.rayHits(from, h.pin, g); if (hits.length) { f = hits[0]; b = hits[hits.length - 1]; } }
+  el.hidden = false;
+  el.innerHTML = `<div><span>Back</span><b>${b == null ? '-' : Math.round(b)}</b></div><div class="pin"><span>Pin</span><b>${Math.round(Geo.yds(from, h.pin))}</b></div><div><span>Front</span><b>${f == null ? '-' : Math.round(f)}</b></div><small>${useMe ? 'from you' : 'from ball'}</small>`;
+}
+
+function clubAverages() {
+  const out = {};
+  SG.collect(S.rounds).shots.forEach(s => {
+    if (s.t !== 'shot' || !s.club || !s.end || s.pen || s.cat === 'ARG') return;
+    (out[s.club] = out[s.club] || []).push(Geo.yds(s.start, s.end));
+  });
+  Object.keys(out).forEach(k => { const a = out[k]; out[k] = { avg: SG.mean(a), n: a.length }; });
+  return out;
+}
+function clubSuggestion(h) {
+  const avg = clubAverages(), left = Geo.yds(ballPos(h), h.pin);
+  const known = Object.entries(avg).filter(([, v]) => v.n >= 2);
+  if (!known.length) return 'Tap the club you hit. After a few rounds you get club suggestions from your own distances.';
+  if (h.shots.length === 1 && (h.par || 4) >= 4) {
+    const dr = avg.Dr && avg.Dr.n >= 2 ? avg.Dr : null;
+    return dr ? `Your driver averages ${Math.round(dr.avg)} y (${dr.n} shots). ${Math.round(left)} y to the pin.` : `${Math.round(left)} y to the pin.`;
+  }
+  const best = known.sort((a, b) => Math.abs(a[1].avg - left) - Math.abs(b[1].avg - left))[0];
+  return `${Math.round(left)} y to the pin. Your ${best[0]} averages ${Math.round(best[1].avg)} y (${best[1].n} shots).`;
+}
+
+function startGps(announce) {
+  if (gpsWatch != null || !navigator.geolocation) return;
+  gpsWatch = navigator.geolocation.watchPosition(pos => {
+    const first = !me;
+    me = { p: Geo.round6([pos.coords.longitude, pos.coords.latitude]), acc: pos.coords.accuracy, t: Date.now() };
+    if (!mapReady) return;
+    if (!meMk) { const el = document.createElement('div'); el.className = 'me'; meMk = new maplibregl.Marker({ element: el }).setLngLat(me.p).addTo(map); }
+    else meMk.setLngLat(me.p);
+    const r = R(); if (!r || view !== 'play' || pickMode) return;
+    const h = holeState(curHole);
+    renderYard(h);
+    if (ghost && !ghost.moved && placing(h) && meNear(h) && Geo.yds(me.p, ballPos(h)) > 15) updateGhost(me.p, true);
+    if (first) { refreshPrompt(); if (announce) toast(meNear(h) ? 'GPS on. Yardages are from you. Walk to your ball and tap Set ball.' : 'GPS on, but you look far from this hole, so yardages stay from your ball.', 5000); }
+  }, err => {
+    // Only a refused permission turns GPS off; brief signal drop-outs are normal on a course.
+    if (err.code === 1) { toast('Location is blocked for this site. Allow it in your browser settings to use GPS.', 5000); stopGps(); S.settings.gps = false; save(); syncGpsBtn(); }
+    else if (!me) toast('Waiting for a GPS signal...');
+  },
+  { enableHighAccuracy: true, maximumAge: 3000, timeout: 20000 });
+}
+function stopGps() {
+  if (gpsWatch != null && navigator.geolocation) navigator.geolocation.clearWatch(gpsWatch);
+  gpsWatch = null; me = null;
+  if (meMk) { meMk.remove(); meMk = null; }
+}
+function syncGpsBtn() { const b = $('[data-tool=gps]'); if (b) { b.classList.toggle('on', !!S.settings.gps); b.title = S.settings.gps ? 'GPS on (tap to turn off)' : 'Turn on GPS'; } }
+
+// Keep the phone screen on while playing.
+async function keepAwake() {
+  try { if ('wakeLock' in navigator && !wake && document.visibilityState === 'visible') { wake = await navigator.wakeLock.request('screen'); wake.addEventListener('release', () => { wake = null; }); } } catch (e) { wake = null; }
+}
+function releaseWake() { if (wake) { wake.release().catch(() => {}); wake = null; } }
+document.addEventListener('visibilitychange', () => { if (view === 'play' && R()) keepAwake(); });
+
+function holePicker() {
+  const r = R(), cells = [];
+  for (let n = r.start; n <= r.end; n++) {
+    const h = r.holes[n], a = h && h.done && h.pin ? SG.analyze(h) : null, d = a ? a.strokes - h.par : null;
+    const par = (h && h.par) || courseHole(n).par || '?';
+    cells.push(`<button data-go="${n}" class="${n === curHole ? 'on' : ''}"><b>${n}</b><span class="${d == null ? 'mute' : d < 0 ? 'sc-b' : d === 1 ? 'sc-bo' : d > 1 ? 'sc-d' : ''}">${a ? a.strokes + ' (' + toParStr(d) + ')' : 'Par ' + par}</span></button>`);
+  }
+  modal(`<h2>Go to hole</h2><div class="hgrid">${cells.join('')}</div><div class="row" style="justify-content:flex-end;margin-top:12px"><button class="btn ghost" id="hpClose">Close</button></div>`);
+  $('.hgrid').onclick = e => { const b = e.target.closest('[data-go]'); if (b) { closeModal(); goHole(+b.dataset.go); } };
+  $('#hpClose').onclick = closeModal;
+}
+
 function renderTop() {
   const r = R(), h = holeState(curHole), ch = courseHole(curHole);
   const len = ch.line ? Math.round(Geo.lineLen(ch.line)) : null;
@@ -396,13 +602,14 @@ function renderTop() {
   for (let n = r.start; n <= r.end; n++) { const x = r.holes[n]; if (x && x.done && x.pin) { strokes += SG.analyze(x).strokes; par += x.par; thru++; } }
   $('#topbar').innerHTML = `<div class="hbar">
     <button class="nav" data-nav="-1" ${curHole <= r.start ? 'disabled' : ''} aria-label="Previous hole"><svg viewBox="0 0 24 24"><path d="m15 5-7 7 7 7"/></svg></button>
-    <div class="hinfo"><div class="hn">Hole ${curHole}</div><div class="hm"><button class="parchip" data-par title="Tap to change par">Par ${h.par || '?'}</button>${len ? ` · ${len} y` : ''}${ch.hcp ? ` · HCP ${ch.hcp}` : ''}</div></div>
+    <div class="hinfo"><button class="hn" data-pick aria-label="Choose a hole">Hole ${curHole}<svg viewBox="0 0 24 24"><path d="m7 10 5 5 5-5"/></svg></button><div class="hm"><button class="parchip" data-par title="Tap to change par">Par ${h.par || '?'}</button>${len ? ` · ${len} y` : ''}${ch.hcp ? ` · HCP ${ch.hcp}` : ''}</div></div>
     <button class="nav" data-nav="1" ${curHole >= r.end ? 'disabled' : ''} aria-label="Next hole"><svg viewBox="0 0 24 24"><path d="m9 5 7 7-7 7"/></svg></button>
   </div><div class="scorebox"><b>${thru ? toParStr(strokes - par) : 'E'}</b><span>${thru ? 'thru ' + thru : 'to par'}</span></div>`;
 }
 $('#topbar').addEventListener('click', e => {
   const b = e.target.closest('button'); if (!b) return;
   if (b.dataset.nav) goHole(curHole + Number(b.dataset.nav));
+  if (b.hasAttribute('data-pick')) holePicker();
   if (b.hasAttribute('data-par')) {
     const h = holeState(curHole), ch = courseHole(curHole);
     h.par = h.par === 3 ? 4 : h.par === 4 ? 5 : 3; ch.par = h.par; ch.parSet = true; ch.parGuessed = false; changed();
@@ -434,6 +641,7 @@ function renderSheet(a) {
     return `<div class="shot putt"><span class="n">P${i + 1}</span><span class="fix">Putt from</span><input type="number" inputmode="decimal" min="0" step="1" data-act="putt" data-i="${i}" value="${esc(h.putts[i] ?? '')}" placeholder="ft" aria-label="Putt ${i + 1} distance in feet"><span class="fix">ft</span><span></span><span class="sg ${SG.cls(s.sg)}">${SG.fmt(s.sg)}</span></div>`;
   }).join('');
   let prompt = '', actions = '', extra = '';
+  const fb = !h.done && lastFeedback && lastFeedback.key === `${curHole}:${h.shots.length}:${h.green ? 1 : 0}` ? `<div class="fb ${SG.cls(lastFeedback.sg)}">${esc(lastFeedback.text)}</div>` : '';
   if (h.done) {
     const t = SG.catTotals(a.seq), d = a.strokes - h.par;
     extra = `<div class="hsum"><div class="top"><span class="big num">${a.strokes}</span><span><b>${SG.scoreName(d)}</b></span><span class="num ${SG.cls(Object.values(t).reduce((x, y) => x + y, 0))}" style="font-size:22px;font-weight:700">${SG.fmt(Object.values(t).reduce((x, y) => x + y, 0))}</span></div>
@@ -443,16 +651,21 @@ function renderSheet(a) {
   } else if (h.green) {
     const last = h.putts.length - 1, v = parseFloat(h.putts[last]);
     prompt = `Putt ${last + 1} from ${isFinite(v) ? v + ' ft' : '? ft'}: did it go in?`;
+    extra = fb;
     actions = `<button class="btn pri" data-act="holed" ${isFinite(v) && v > 0 ? '' : 'disabled'}>Holed</button><button class="btn" data-act="missed" ${isFinite(v) && v > 0 ? '' : 'disabled'}>Missed</button><button class="btn" data-act="undo">Undo</button><button class="btn ghost sm" data-act="fringe">Not on green</button>`;
   } else {
-    const n = h.shots.length;
-    prompt = `Tap where shot ${n === 1 ? 'off the tee' : n} finished`;
+    const n = h.shots.length, cur = h.shots[n - 1];
+    prompt = placePrompt(h);
+    extra = `${fb}<button class="btn pri setb" id="setBtn" data-act="set">Set ball</button>
+      <div class="clubl">Club for ${n === 1 ? 'your tee shot' : 'shot ' + n}</div>
+      <div class="clubs scroll">${CLUBS.map(c => `<button data-act="clubchip" data-c="${c}" class="${cur.club === c ? 'on' : ''}" aria-pressed="${cur.club === c}">${c}</button>`).join('')}</div>
+      <p class="sugg">${esc(clubSuggestion(h))}</p>`;
     actions = `<button class="btn" data-act="undo" ${n <= 1 ? 'disabled' : ''}>Undo</button><button class="btn" data-act="rehit" title="Out of bounds or lost: stroke and distance">OB / lost</button><button class="btn" data-act="holeout">Holed it</button>`;
   }
-  $('#sheet').innerHTML = `${prompt ? `<div class="prompt"><span class="dot"></span>${esc(prompt)}</div>` : ''}${extra}<div class="shots">${rows}</div>
+  $('#sheet').innerHTML = `${prompt ? `<div class="prompt"><span class="dot"></span><span>${esc(prompt)}</span></div>` : ''}${extra}${placing(h) ? `<div class="actions" style="margin-bottom:10px">${actions}</div>` : ''}<div class="shots">${rows}</div>
     ${!h.done && h.green ? '<p class="small mute" style="margin-top:-4px">Missed? Type how far the next putt is, then tap Holed or Missed again.</p>' : ''}
-    <div class="actions">${actions}</div>
-    ${!h.done && !h.green ? '<p class="note" style="margin-top:10px">Lies fill in from the course map; change them if they are wrong. Numbers on the right are strokes gained per shot.</p>' : ''}`;
+    ${placing(h) ? '' : `<div class="actions">${actions}</div>`}
+    ${placing(h) ? '<p class="note" style="margin-top:10px">Drag the yellow ball, or tap the map to move it. Rings show distance from your ball, hazard labels show yards to reach and carry. Lies fill in from the course map; change them in the list if they are wrong.</p>' : ''}`;
 }
 
 $('#sheet').addEventListener('change', e => {
@@ -472,6 +685,13 @@ $('#sheet').addEventListener('input', e => {
 $('#sheet').addEventListener('click', e => {
   const b = e.target.closest('button[data-act]'); if (!b) return;
   const h = holeState(curHole), act = b.dataset.act, i = +b.dataset.i;
+  if (act === 'set') { if (ghost) { const p = ghost.p; buzz(); addBall(p); } return; }
+  if (act === 'clubchip') {
+    const cur = h.shots[h.shots.length - 1]; cur.club = cur.club === b.dataset.c ? '' : b.dataset.c; save();
+    $$('#sheet .clubs button').forEach(x => { const on = x.dataset.c === cur.club; x.classList.toggle('on', on); x.setAttribute('aria-pressed', on); });
+    const sel = $(`#sheet select[data-act=club][data-i="${h.shots.length - 1}"]`); if (sel) sel.value = cur.club;
+    return;
+  }
   if (act === 'pen') { h.shots[i].pen = h.shots[i].pen ? 0 : 1; changed(); }
   else if (act === 'undo') undo(h);
   else if (act === 'rehit') {
@@ -510,7 +730,7 @@ async function finishRound() {
 }
 
 function onMapClick(e) {
-  if (e.originalEvent && e.originalEvent.target.closest && e.originalEvent.target.closest('.mk')) return;
+  if (e.originalEvent && e.originalEvent.target.closest && e.originalEvent.target.closest('.mk,.ghost')) return;
   const p = Geo.round6([e.lngLat.lng, e.lngLat.lat]);
   if (pickMode) return;
   const r = R(); if (!r || view !== 'play') return;
@@ -524,6 +744,7 @@ function onMapClick(e) {
     return;
   }
   if (measureOn) { measure = p; drawHole(false); return; }
+  if (ghostMk && placing(holeState(curHole))) { ghost.moved = true; updateGhost(p, true); refreshPrompt(); return; }
   addBall(p);
 }
 
@@ -541,9 +762,10 @@ function addBall(p) {
     h.shots.push({ start: p, lie: 'rough', club: '', pen: 0, lieAuto: true });
     toast('In the water: penalty added. Drag the marker to where you dropped.', 5000);
   } else h.shots.push({ start: p, lie, club: '', pen: 0, lieAuto: true });
+  const s = SG.analyze(h).seq[prevIdx];
+  lastFeedback = lie !== 'water' && s && s.sg != null ? { text: `${SG.describe(s)}: ${SG.fmt(s.sg)} strokes gained`, sg: s.sg, key: `${curHole}:${h.shots.length}:${h.green ? 1 : 0}` } : null;
+  ghost = null;
   save(); drawHole(false); fitAhead();
-  const a = SG.analyze(h), s = a.seq[prevIdx];
-  if (lie !== 'water' && s && s.sg != null) toast(`${SG.describe(s)}: ${SG.fmt(s.sg)} strokes gained`);
 }
 
 // tools
@@ -554,14 +776,8 @@ $('#tools').addEventListener('click', e => {
   if (t === 'measure') { measureOn = !measureOn; measure = null; b.classList.toggle('on', measureOn); toast(measureOn ? 'Measure on: tap anywhere for distances from your ball and to the pin.' : 'Measure off.'); drawHole(false); }
   if (t === 'gps') {
     if (!navigator.geolocation) return toast('Location is not available here.');
-    toast('Getting your location...');
-    navigator.geolocation.getCurrentPosition(pos => {
-      const p = Geo.round6([pos.coords.longitude, pos.coords.latitude]), h = holeState(curHole);
-      const bp = ballPos(h);
-      if (bp && Geo.yds(p, bp) > 1200) return toast('You look far from this hole. Check the hole number.');
-      if (measureOn) { measure = p; drawHole(false); } else addBall(p);
-      if (pos.coords.accuracy > 15) toast(`Marked, but GPS accuracy is only about ${Math.round(pos.coords.accuracy * 1.09)} y. Drag to fix.`);
-    }, err => toast('Location blocked: ' + err.message), { enableHighAccuracy: true, timeout: 15000, maximumAge: 0 });
+    S.settings.gps = !S.settings.gps; save(); syncGpsBtn();
+    if (S.settings.gps) { toast('Turning on GPS...'); startGps(true); } else { stopGps(); toast('GPS off. Distances are from your ball.'); drawHole(false); }
   }
   if (t === 'layers') toggleLayers();
 });
