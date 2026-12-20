@@ -7,8 +7,13 @@ It's a static web app (plain HTML, CSS and JavaScript, no build step, no account
 ## What it does
 
 - **Satellite view of every hole**, rotated so the tee is at the bottom and the green at the top. Imagery: Esri World Imagery (default), Esri Clarity, or USGS (US only). A menu button opens the same spot in Google Maps or Google Earth.
-- **Course maps from OpenStreetMap**: search by name, find courses near you, or pan the map to one. Hole routing, greens, fairways, bunkers and water load automatically where they're mapped. Holes that aren't mapped take two taps (tee, then green) the first time and are saved for next time.
-- **Fast shot entry**: tap where the ball finished. The lie (fairway, rough, sand, green) fills in from the course map, water adds a penalty, and landing on the green switches to putting with the first putt distance measured for you. There are buttons for OB/lost (stroke and distance), chip-ins, penalties, clubs, a measuring tool and GPS ("mark my ball here").
+- **Course maps from OpenStreetMap**: your saved courses open instantly; "Courses near me" starts by itself once location is allowed and shows results from two sources as they arrive; or search by name, or pan the map to a course. Hole routing, greens, fairways, bunkers and water load automatically where they're mapped. Holes that aren't mapped take two taps (tee, then green) the first time and are saved for next time.
+- **Drag the ball to place each shot**: a yellow ball sits where your shot probably went (your usual drive, near the green on approaches, or your GPS spot). Drag it, or tap the map to move it, and its label shows the shot's yards, the lie and the distance left. Tap **Set ball** to save. Distance rings every 50, 25 or 10 yards fan out from your ball, so a 300-yard drive is easy to put on the 300 ring.
+- **Rangefinder like a GPS golf app**: front, pin and back of the green on the left of the map, bunker and water labels with yards to reach and to carry, and a measuring tool.
+- **Live GPS** (the target button): a blue dot shows where you are, yardages are measured from you, and the ball follows you, so you can walk to your ball and tap Set ball. Short signal drop-outs are ignored. The screen stays on while you play.
+- **One-tap clubs**: tap the club for each shot; after a few rounds you get suggestions from your own average distances.
+- **Quick navigation**: tap the hole number to jump to any hole and see your score on each.
+- **Other entry**: buttons for OB/lost (stroke and distance), chip-ins and penalties. Every marker can be dragged to fix it later, with a live yardage while you drag.
 - **Feedback at each step**:
   - after every shot: strokes gained for that shot
   - after every hole: score, strokes gained by category and one coaching tip about the costliest (or best) shot
