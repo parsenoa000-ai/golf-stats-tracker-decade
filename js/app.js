@@ -255,7 +255,7 @@ function fitRotated(pts, bearing) {
   const center = new maplibregl.MercatorCoordinate(mx, my).toLngLat();
   const aw = Math.max(W - pad.left - pad.right, 80), ah = Math.max(H - pad.top - pad.bottom, 80);
   const z = Math.log2(Math.min(aw / Math.max(x1 - x0, 1e-9), ah / Math.max(y1 - y0, 1e-9)) / 512);
-  map.jumpTo({ center, zoom: Math.min(Math.max(z, 14), 19.3), bearing, padding: pad });
+  map.jumpTo({ center, zoom: Math.min(Math.max(z, 14), 18.6), bearing, padding: pad });
 }
 
 // ---------- play ----------

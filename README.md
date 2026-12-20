@@ -20,7 +20,11 @@ Strokes gained uses an approximate PGA Tour baseline (after Mark Broadie's publi
 
 ## Running it
 
-Open `index.html` in a browser, or host the folder anywhere that serves static files. For use on a phone during a round, host it over HTTPS (for example GitHub Pages) so GPS works, and add it to your home screen.
+Host the folder anywhere that serves static files, for example GitHub Pages (Settings > Pages > deploy from branch). HTTPS is needed for GPS on a phone, and some browsers block course search when `index.html` is opened straight from disk. On your phone, open the page and add it to your home screen.
+
+To try it locally, run `python3 -m http.server` in this folder and open http://localhost:8000.
+
+Course data comes from the free public Overpass API. If it's busy, wait a minute and try again: the app also tries two mirror servers.
 
 Data is kept in the browser's local storage. Use **Export backup** on the Rounds tab to save a JSON file, and **Import backup** to move it to another device.
 

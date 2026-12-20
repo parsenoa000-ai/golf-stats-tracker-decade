@@ -20,7 +20,7 @@ const Course = (() => {
 
   async function search(q) {
     const url = 'https://nominatim.openstreetmap.org/search?format=jsonv2&limit=10&q=' + encodeURIComponent(q);
-    const r = await fetch(url, { headers: { 'Accept-Language': navigator.language || 'en' } });
+    const r = await fetch(url);
     if (!r.ok) throw new Error('Search answered ' + r.status);
     let res = await r.json();
     const isGolf = x => x.type === 'golf_course' || /golf/i.test(x.display_name);
@@ -28,7 +28,9 @@ const Course = (() => {
       const r2 = await fetch(url.replace(encodeURIComponent(q), encodeURIComponent(q + ' golf course')));
       if (r2.ok) res = (await r2.json()).concat(res);
     }
-    return res.sort((a, b) => isGolf(b) - isGolf(a)).map(x => ({
+    const rank = x => (x.type === 'golf_course' ? 2 : 0) + (isGolf(x) ? 1 : 0);
+    const seen = new Set();
+    return res.filter(x => !seen.has(x.osm_type + x.osm_id) && seen.add(x.osm_type + x.osm_id)).sort((a, b) => rank(b) - rank(a)).map(x => ({
       name: x.name || x.display_name.split(',')[0],
       sub: x.display_name, lat: +x.lat, lon: +x.lon,
       osmType: x.osm_type, osmId: x.osm_id, golf: x.type === 'golf_course'
